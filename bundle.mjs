@@ -455,8 +455,8 @@ var require_parseUtil = __commonJS({
     var errors_1 = require_errors();
     var en_1 = __importDefault(require_en());
     var makeIssue = (params) => {
-      const { data, path: path2, errorMaps, issueData } = params;
-      const fullPath = [...path2, ...issueData.path || []];
+      const { data, path: path3, errorMaps, issueData } = params;
+      const fullPath = [...path3, ...issueData.path || []];
       const fullIssue = {
         ...issueData,
         path: fullPath
@@ -622,11 +622,11 @@ var require_types = __commonJS({
     var util_1 = require_util();
     var ZodError_1 = require_ZodError();
     var ParseInputLazyPath = class {
-      constructor(parent, value, path2, key) {
+      constructor(parent, value, path3, key) {
         this._cachedPath = [];
         this.parent = parent;
         this.data = value;
-        this._path = path2;
+        this._path = path3;
         this._key = key;
       }
       get path() {
@@ -7472,8 +7472,8 @@ var require_utils = __commonJS({
       }
       return ind;
     }
-    function removeDotSegments(path2) {
-      let input = path2;
+    function removeDotSegments(path3) {
+      let input = path3;
       const output = [];
       let nextSlash = -1;
       let len = 0;
@@ -7882,8 +7882,8 @@ var require_schemes = __commonJS({
       }
       if (wsComponent.resourceName) {
         const queryIndex = wsComponent.resourceName.indexOf("?");
-        const path2 = queryIndex === -1 ? wsComponent.resourceName : wsComponent.resourceName.slice(0, queryIndex);
-        wsComponent.path = path2 && path2 !== "/" ? path2 : void 0;
+        const path3 = queryIndex === -1 ? wsComponent.resourceName : wsComponent.resourceName.slice(0, queryIndex);
+        wsComponent.path = path3 && path3 !== "/" ? path3 : void 0;
         wsComponent.query = queryIndex === -1 ? void 0 : wsComponent.resourceName.slice(queryIndex + 1);
         wsComponent.resourceName = void 0;
       }
@@ -11396,12 +11396,12 @@ var require_dist = __commonJS({
         throw new Error(`Unknown format "${name}"`);
       return f;
     };
-    function addFormats(ajv, list, fs2, exportName) {
+    function addFormats(ajv, list, fs3, exportName) {
       var _a;
       var _b;
       (_a = (_b = ajv.opts.code).formats) !== null && _a !== void 0 ? _a : _b.formats = (0, codegen_1._)`require("ajv-formats/dist/formats").${exportName}`;
       for (const f of list)
-        ajv.addFormat(f, fs2[f]);
+        ajv.addFormat(f, fs3[f]);
     }
     module.exports = exports = formatsPlugin;
     Object.defineProperty(exports, "__esModule", { value: true });
@@ -18486,14 +18486,472 @@ var import_websocket = __toESM(require_websocket(), 1);
 var import_websocket_server = __toESM(require_websocket_server(), 1);
 
 // index.js
+import fs2 from "fs";
+import path2 from "path";
+import { fileURLToPath } from "url";
+
+// hub-client.js
 import fs from "fs";
 import path from "path";
-import { fileURLToPath } from "url";
+var runtimeToken = (process.env.TUVAL_API_TOKEN || "").trim();
+function getHubBaseUrl() {
+  return (process.env.TUVAL_API_BASE || "https://tuval.site").trim().replace(/\/+$/, "");
+}
+function getHubToken() {
+  return runtimeToken;
+}
+function setHubSessionToken(tok) {
+  if (typeof tok === "string" && tok.trim().startsWith("tuval_pat_")) {
+    runtimeToken = tok.trim();
+  }
+}
+async function hubRequest(method, apiPath, body = null, query = null) {
+  const base = getHubBaseUrl();
+  const cleanPath = "/" + String(apiPath || "").replace(/^\/+/, "");
+  let url = base + cleanPath;
+  if (query && typeof query === "object") {
+    const qs = new URLSearchParams();
+    for (const [k, v] of Object.entries(query)) {
+      if (v !== void 0 && v !== null && v !== "") {
+        qs.set(k, String(v));
+      }
+    }
+    const qsStr = qs.toString();
+    if (qsStr) url += "?" + qsStr;
+  }
+  const headers = { "Accept": "application/json" };
+  if (runtimeToken) {
+    headers["Authorization"] = `Bearer ${runtimeToken}`;
+  }
+  const init = { method: method.toUpperCase(), headers };
+  if (body !== null && init.method !== "GET" && init.method !== "HEAD") {
+    headers["Content-Type"] = "application/json";
+    init.body = JSON.stringify(body);
+  }
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 15e3);
+  init.signal = ctrl.signal;
+  try {
+    const res = await fetch(url, init);
+    const text = await res.text();
+    let json = null;
+    try {
+      json = text ? JSON.parse(text) : {};
+    } catch (_) {
+      json = { ok: false, error: `Non-JSON response (HTTP ${res.status})` };
+    }
+    return { status: res.status, ok: res.ok && json?.ok !== false, data: json };
+  } catch (err) {
+    const msg = err?.name === "AbortError" ? "Request timed out after 15s" : err?.message || String(err);
+    return { status: 0, ok: false, data: { ok: false, error: msg } };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+function loadLocalImageAsDataUri(pathOrData) {
+  if (!pathOrData || typeof pathOrData !== "string") return "";
+  const trimmed = pathOrData.trim();
+  if (trimmed.startsWith("data:image/")) return trimmed;
+  if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) return "";
+  const abs = path.resolve(trimmed);
+  if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) {
+    throw new Error(`Preview image file not found: ${path.basename(trimmed)}`);
+  }
+  const stat = fs.statSync(abs);
+  if (stat.size > 8 * 1024 * 1024) {
+    throw new Error("Preview image exceeds 8 MB limit.");
+  }
+  const ext = path.extname(abs).toLowerCase().replace(".", "");
+  const mime = ext === "jpg" || ext === "jpeg" ? "image/jpeg" : ext === "webp" ? "image/webp" : ext === "gif" ? "image/gif" : "image/png";
+  return `data:${mime};base64,${fs.readFileSync(abs).toString("base64")}`;
+}
+
+// ecosystem-tools.js
+var ECOSYSTEM_TOOLS = [
+  {
+    name: "skills_search",
+    description: "Search Tuval Skill Hub (system and community AI graphic design skills). Set include_private=true when authenticated to also see your private skills.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        query: { type: "string" },
+        source: { type: "string", enum: ["all", "system", "user"] },
+        category: { type: "string" },
+        tag: { type: "string" },
+        include_private: { type: "boolean" },
+        limit: { type: "number" }
+      }
+    }
+  },
+  {
+    name: "skills_get",
+    description: 'Fetch full instructions for a Tuval skill by slug or skill_key (e.g. "tuval/swiss-editorial-poster"). Increments MCP usage analytics.',
+    inputSchema: {
+      type: "object",
+      properties: { slug_or_key: { type: "string" } },
+      required: ["slug_or_key"]
+    }
+  },
+  {
+    name: "skills_list_popular",
+    description: "List top popular studio-grade skills from Tuval Skill Hub ordered by usage.",
+    inputSchema: {
+      type: "object",
+      properties: { limit: { type: "number" } }
+    }
+  },
+  {
+    name: "skills_publish",
+    description: "Publish a reusable AI design skill to Tuval Skill Hub as PUBLIC or PRIVATE (requires authenticated TUVAL_API_TOKEN or account_register_email). Ask the user first whether they want public or private!",
+    inputSchema: {
+      type: "object",
+      properties: {
+        title: { type: "string" },
+        summary: { type: "string" },
+        instructions_md: { type: "string" },
+        category: { type: "string", enum: ["editorial", "bento", "branding", "catalog", "social", "svg-craft", "workflow"] },
+        tags: { type: "array", items: { type: "string" } },
+        license: { type: "string", enum: ["CC-BY-4.0", "CC0", "MIT", "Tuval-Standard"] },
+        visibility: { type: "string", enum: ["public", "private"] },
+        preview_path_or_base64: { type: "string", description: "Local PNG/JPG/WebP path or data:image/... URI" },
+        sample_project_json: { type: "string" }
+      },
+      required: ["title", "summary", "instructions_md", "preview_path_or_base64"]
+    }
+  },
+  {
+    name: "elements_browse_community",
+    description: "Browse XSS-sanitized Community Elements (svg_element, pattern, gradient_palette, template_blueprint). Set include_private=true to include your own private elements.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        asset_type: { type: "string", enum: ["all", "svg_element", "pattern", "gradient_palette", "template_blueprint"] },
+        query: { type: "string" },
+        category: { type: "string" },
+        include_private: { type: "boolean" },
+        limit: { type: "number" }
+      }
+    }
+  },
+  {
+    name: "elements_publish",
+    description: "Publish a reusable SVG element, pattern, gradient palette, or grid blueprint to Community Elements as PUBLIC or PRIVATE. Always ask the user first before publishing!",
+    inputSchema: {
+      type: "object",
+      properties: {
+        asset_type: { type: "string", enum: ["svg_element", "pattern", "gradient_palette", "template_blueprint"] },
+        title: { type: "string" },
+        description: { type: "string" },
+        category: { type: "string", enum: ["editorial", "emblems", "textures", "palettes", "blueprints", "ui"] },
+        tags: { type: "array", items: { type: "string" } },
+        license: { type: "string", enum: ["CC0", "CC-BY-4.0", "MIT", "Tuval-Standard"] },
+        visibility: { type: "string", enum: ["public", "private"] },
+        payload_text: { type: "string", description: "SVG markup or JSON string for pattern/gradient_palette/template_blueprint" },
+        preview_path_or_base64: { type: "string" }
+      },
+      required: ["asset_type", "title", "payload_text"]
+    }
+  },
+  {
+    name: "templates_search",
+    description: "Search single- and multi-page editorial templates by query, source (system/user), category, tag, orientation (portrait/landscape/square), exact size (WxH), or multipage flag.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        query: { type: "string" },
+        source: { type: "string", enum: ["all", "system", "user"] },
+        category: { type: "string" },
+        tag: { type: "string" },
+        orientation: { type: "string", enum: ["portrait", "landscape", "square"] },
+        size: { type: "string" },
+        multipage: { type: "boolean" },
+        include_private: { type: "boolean" },
+        page: { type: "number" },
+        limit: { type: "number" }
+      }
+    }
+  },
+  {
+    name: "templates_load_community",
+    description: "Load a Tuval template (by slug) directly onto the open browser Studio Editor canvas (supports multi-page spreads).",
+    inputSchema: {
+      type: "object",
+      properties: { slug: { type: "string" } },
+      required: ["slug"]
+    }
+  },
+  {
+    name: "templates_publish",
+    description: 'Publish a single- or multi-page template as PUBLIC or PRIVATE. CRITICAL COPYRIGHT & PRIVACY RULE: when visibility="public", you MUST replace all real brand names, client copy, emails, phones, URLs, and copyrighted text with Lorem Ipsum / placeholder copy and pass anonymized_confirmed=true. For private templates, real text is preserved.',
+    inputSchema: {
+      type: "object",
+      properties: {
+        title: { type: "string" },
+        description: { type: "string", description: "SEO description (min 20 chars for public templates)" },
+        category: { type: "string", enum: ["editorial", "bento", "branding", "catalog", "pitch", "social", "web"] },
+        tags: { type: "array", items: { type: "string" } },
+        skill_slug: { type: "string", description: "Optional companion AI skill slug" },
+        visibility: { type: "string", enum: ["public", "private"] },
+        anonymized_confirmed: { type: "boolean", description: 'REQUIRED true when visibility="public" after replacing real copy with Lorem Ipsum / placeholders' },
+        template_data: { type: "object", description: "JSON v2 template with pages[] or layers[]" },
+        preview_path_or_base64: { type: "string" }
+      },
+      required: ["title", "description", "template_data"]
+    }
+  },
+  {
+    name: "portfolio_publish",
+    description: "Publish a finished design showcase to the user profile (/@username) as PUBLIC or PRIVATE, with optional remixable project JSON.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        title: { type: "string" },
+        description: { type: "string" },
+        category: { type: "string" },
+        tags: { type: "array", items: { type: "string" } },
+        visibility: { type: "string", enum: ["public", "private"] },
+        cover_path_or_base64: { type: "string" },
+        project_json: { type: "string" },
+        skill_slug: { type: "string" }
+      },
+      required: ["title", "cover_path_or_base64"]
+    }
+  },
+  {
+    name: "portfolio_list_mine",
+    description: "List the authenticated creator profile portfolio items (public and private).",
+    inputSchema: {
+      type: "object",
+      properties: { limit: { type: "number" } }
+    }
+  },
+  {
+    name: "account_status",
+    description: "Check whether this MCP session is authenticated to Tuval Studio (and retrieve handle/profile URL).",
+    inputSchema: { type: "object", properties: {} }
+  },
+  {
+    name: "account_register_email",
+    description: "Create a new Tuval creator account via email/password and automatically activate its Personal Access Token (tuval_pat_*) for this session.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        email: { type: "string" },
+        password: { type: "string" },
+        name: { type: "string" },
+        username: { type: "string" }
+      },
+      required: ["email", "password", "name"]
+    }
+  },
+  {
+    name: "account_login_link",
+    description: "Get /login, /register, Google OAuth, and /account URLs so you can direct the user to sign in or create a Personal Access Token.",
+    inputSchema: { type: "object", properties: {} }
+  }
+];
+var ECOSYSTEM_TOOL_NAMES = new Set(ECOSYSTEM_TOOLS.map((t) => t.name));
+var PROACTIVE_PUBLISHING_HINT = `
+\u2728 ECOSYSTEM PUBLISHING REMINDER (Ask the user \u2014 never auto-publish!):
+- If this design turned out sleek/reusable, ask the user whether they'd like to save it as a **Skill** (\`skills_publish\`), **Template** (\`templates_publish\`), **Portfolio showcase** (\`portfolio_publish\`), or publish any custom reusable SVG/pattern/palette to **Community Elements** (\`elements_publish\`).
+- Ask whether they prefer **PUBLIC** (discoverable) or **PRIVATE** (member-only; requires account).
+- **Copyright/Privacy Rule:** If publishing a **PUBLIC Template**, replace ALL real client/brand names, personal info, emails, phones, and copyrighted text with **Lorem Ipsum / placeholder copy** before calling \`templates_publish\` with \`anonymized_confirmed: true\`. For PRIVATE templates, real copy can stay intact.`;
+function okJson(obj) {
+  return { content: [{ type: "text", text: JSON.stringify(obj) }] };
+}
+function errJson(msg, extra = {}) {
+  return { isError: true, content: [{ type: "text", text: JSON.stringify({ ok: false, error: msg, ...extra }) }] };
+}
+async function handleEcosystemTool(name, args = {}, loadTemplateInBrowser = null) {
+  try {
+    switch (name) {
+      case "skills_search": {
+        const res = await hubRequest("GET", "/api/skills", null, {
+          q: args.query,
+          source: args.source || "all",
+          category: args.category,
+          tag: args.tag,
+          include_private: args.include_private ? 1 : "",
+          limit: args.limit || 20
+        });
+        return res.ok ? okJson(res.data) : errJson(res.data?.error || "Failed to search skills");
+      }
+      case "skills_get": {
+        const key = encodeURIComponent(String(args.slug_or_key || "").trim());
+        const res = await hubRequest("GET", `/api/skills/${key}`, null, { track: "mcp_fetch", client: "mcp-v2" });
+        return res.ok ? okJson(res.data) : errJson(res.data?.error || "Skill not found");
+      }
+      case "skills_list_popular": {
+        const res = await hubRequest("GET", "/api/skills", null, { sort: "popular", limit: args.limit || 12 });
+        return res.ok ? okJson(res.data) : errJson(res.data?.error || "Failed to fetch popular skills");
+      }
+      case "skills_publish": {
+        if (!getHubToken()) {
+          return errJson("Authentication required for publishing skills (especially private). Call account_login_link or account_register_email first.");
+        }
+        const previewData = loadLocalImageAsDataUri(args.preview_path_or_base64);
+        const res = await hubRequest("POST", "/api/skills", {
+          title: args.title,
+          summary: args.summary,
+          instructions_md: args.instructions_md,
+          category: args.category || "editorial",
+          tags: args.tags || [],
+          license: args.license || "CC-BY-4.0",
+          visibility: args.visibility === "private" ? "private" : "public",
+          preview_data: previewData,
+          sample_project_json: args.sample_project_json || ""
+        });
+        return res.ok ? okJson(res.data) : errJson(res.data?.error || "Failed to publish skill");
+      }
+      case "elements_browse_community": {
+        const res = await hubRequest("GET", "/api/elements", null, {
+          asset_type: args.asset_type || "all",
+          q: args.query,
+          category: args.category,
+          include_private: args.include_private ? 1 : "",
+          limit: args.limit || 24
+        });
+        return res.ok ? okJson(res.data) : errJson(res.data?.error || "Failed to browse elements");
+      }
+      case "elements_publish": {
+        if (!getHubToken()) {
+          return errJson("Authentication required for publishing elements. Call account_login_link or account_register_email first.");
+        }
+        const previewData = args.preview_path_or_base64 ? loadLocalImageAsDataUri(args.preview_path_or_base64) : "";
+        const res = await hubRequest("POST", "/api/elements", {
+          asset_type: args.asset_type,
+          title: args.title,
+          description: args.description || "",
+          category: args.category || "editorial",
+          tags: args.tags || [],
+          license: args.license || "CC0",
+          visibility: args.visibility === "private" ? "private" : "public",
+          payload_text: args.payload_text,
+          preview_data: previewData
+        });
+        return res.ok ? okJson(res.data) : errJson(res.data?.error || "Failed to publish element");
+      }
+      case "templates_search": {
+        const qObj = {
+          q: args.query,
+          source: args.source || "all",
+          category: args.category,
+          tag: args.tag,
+          orientation: args.orientation,
+          size: args.size,
+          include_private: args.include_private ? 1 : "",
+          page: args.page || 1,
+          limit: args.limit || 16
+        };
+        if (typeof args.multipage === "boolean") qObj.multipage = args.multipage ? 1 : 0;
+        const res = await hubRequest("GET", "/api/templates", null, qObj);
+        return res.ok ? okJson(res.data) : errJson(res.data?.error || "Failed to search templates");
+      }
+      case "templates_load_community": {
+        if (typeof loadTemplateInBrowser !== "function") {
+          return errJson("Browser studio connection is required to load a template onto the canvas.");
+        }
+        return await loadTemplateInBrowser(String(args.slug || "").trim());
+      }
+      case "templates_publish": {
+        if (!getHubToken()) {
+          return errJson("Authentication required for publishing templates (required for both public and private). Call account_login_link or account_register_email first.");
+        }
+        const vis = args.visibility === "private" ? "private" : "public";
+        if (vis === "public") {
+          if (args.anonymized_confirmed !== true) {
+            return errJson(
+              'PUBLIC_TEMPLATE_ANONYMIZATION_REQUIRED: Before publishing a PUBLIC template, replace ALL real brand names, client copy, personal names, emails, phone numbers, URLs, and copyrighted text in template_data with Lorem Ipsum / placeholder copy. Then re-call templates_publish with anonymized_confirmed: true. (If you want to keep real text intact, set visibility: "private".)',
+              { code: "ANONYMIZATION_REQUIRED" }
+            );
+          }
+          if (!args.description || String(args.description).trim().length < 20) {
+            return errJson("Public templates require an SEO description of at least 20 characters for search visibility.");
+          }
+        }
+        const previewData = args.preview_path_or_base64 ? loadLocalImageAsDataUri(args.preview_path_or_base64) : "";
+        const res = await hubRequest("POST", "/api/templates", {
+          title: args.title,
+          description: args.description || "",
+          category: args.category || "editorial",
+          tags: args.tags || [],
+          skill_slug: args.skill_slug || "",
+          visibility: vis,
+          template_data: args.template_data,
+          preview_data: previewData
+        });
+        return res.ok ? okJson(res.data) : errJson(res.data?.error || "Failed to publish template");
+      }
+      case "portfolio_publish": {
+        if (!getHubToken()) {
+          return errJson("Authentication required for publishing to portfolio. Call account_login_link or account_register_email first.");
+        }
+        const coverData = loadLocalImageAsDataUri(args.cover_path_or_base64);
+        const res = await hubRequest("POST", "/api/portfolio", {
+          title: args.title,
+          description: args.description || "",
+          category: args.category || "general",
+          tags: args.tags || [],
+          visibility: args.visibility === "private" ? "private" : "public",
+          cover_data: coverData,
+          project_json: args.project_json || "",
+          skill_slug: args.skill_slug || ""
+        });
+        return res.ok ? okJson(res.data) : errJson(res.data?.error || "Failed to publish portfolio design");
+      }
+      case "portfolio_list_mine": {
+        if (!getHubToken()) {
+          return errJson("Authentication required. Call account_login_link or account_register_email first.");
+        }
+        const res = await hubRequest("GET", "/api/portfolio", null, { scope: "mine", include_private: 1, limit: args.limit || 24 });
+        return res.ok ? okJson(res.data) : errJson(res.data?.error || "Failed to list portfolio items");
+      }
+      case "account_status": {
+        const res = await hubRequest("GET", "/api/auth/me");
+        if (!res.ok) {
+          return okJson({ ok: true, authenticated: false, api_base: getHubBaseUrl(), hint: "Use account_login_link or account_register_email to connect." });
+        }
+        return okJson({ ok: true, authenticated: true, api_base: getHubBaseUrl(), ...res.data });
+      }
+      case "account_register_email": {
+        const res = await hubRequest("POST", "/api/auth/register", {
+          email: args.email,
+          password: args.password,
+          name: args.name,
+          username: args.username || "",
+          issue_token: true,
+          token_name: "Tuval MCP v2 Session"
+        });
+        if (!res.ok) return errJson(res.data?.error || "Registration failed");
+        if (res.data?.token) {
+          setHubSessionToken(res.data.token);
+        }
+        return okJson({
+          ok: true,
+          authenticated: true,
+          user: res.data?.user,
+          token_prefix: res.data?.token_prefix || "",
+          note: "Account created and PAT activated for this MCP session."
+        });
+      }
+      case "account_login_link": {
+        const res = await hubRequest("GET", "/api/auth/login-url");
+        return res.ok ? okJson(res.data) : errJson(res.data?.error || "Could not fetch login URLs");
+      }
+      default:
+        return errJson(`Unknown ecosystem tool: ${name}`);
+    }
+  } catch (err) {
+    return errJson(err?.message || String(err));
+  }
+}
+
+// index.js
 var __filename = fileURLToPath(import.meta.url);
-var __dirname = path.dirname(__filename);
-var DEFAULT_ASSETS_DIR = path.resolve(__dirname, "../workspace-assets");
-if (!fs.existsSync(DEFAULT_ASSETS_DIR)) {
-  fs.mkdirSync(DEFAULT_ASSETS_DIR, { recursive: true });
+var __dirname = path2.dirname(__filename);
+var DEFAULT_ASSETS_DIR = path2.resolve(__dirname, "../workspace-assets");
+if (!fs2.existsSync(DEFAULT_ASSETS_DIR)) {
+  fs2.mkdirSync(DEFAULT_ASSETS_DIR, { recursive: true });
 }
 function resolveAssetToBase64(filePathOrSrc) {
   if (!filePathOrSrc || typeof filePathOrSrc !== "string") return filePathOrSrc;
@@ -18502,15 +18960,15 @@ function resolveAssetToBase64(filePathOrSrc) {
   }
   const candidates = [
     filePathOrSrc,
-    path.resolve(filePathOrSrc),
-    path.join(DEFAULT_ASSETS_DIR, filePathOrSrc),
-    path.join(DEFAULT_ASSETS_DIR, path.basename(filePathOrSrc))
+    path2.resolve(filePathOrSrc),
+    path2.join(DEFAULT_ASSETS_DIR, filePathOrSrc),
+    path2.join(DEFAULT_ASSETS_DIR, path2.basename(filePathOrSrc))
   ];
   for (const c of candidates) {
-    if (fs.existsSync(c) && fs.statSync(c).isFile()) {
-      const ext = path.extname(c).toLowerCase().replace(".", "") || "png";
+    if (fs2.existsSync(c) && fs2.statSync(c).isFile()) {
+      const ext = path2.extname(c).toLowerCase().replace(".", "") || "png";
       const mime = ext === "svg" ? "image/svg+xml" : ext === "jpg" ? "image/jpeg" : `image/${ext}`;
-      const buf = fs.readFileSync(c);
+      const buf = fs2.readFileSync(c);
       return `data:${mime};base64,${buf.toString("base64")}`;
     }
   }
@@ -18570,32 +19028,47 @@ function parseApidlScript(script) {
   return { variables, actions, errors, totalLines: lines.length };
 }
 var BRIDGE_PORT = 8765;
+var wss = null;
 var browserSocket = null;
 var pendingRequests = /* @__PURE__ */ new Map();
 var requestIdCounter = 1;
-var wss = new import_websocket_server.default({ port: BRIDGE_PORT, host: "127.0.0.1" });
-wss.on("connection", (ws) => {
-  browserSocket = ws;
-  console.error(`[Tuval MCP] \u{1F7E2} Browser Studio connected on port ${BRIDGE_PORT}`);
-  ws.on("message", (data) => {
-    try {
-      const msg = JSON.parse(data.toString());
-      if (msg.id && pendingRequests.has(msg.id)) {
-        const { resolve } = pendingRequests.get(msg.id);
-        pendingRequests.delete(msg.id);
-        resolve(msg);
+function startStudioBridge() {
+  if (wss) return;
+  wss = new import_websocket_server.default({ port: BRIDGE_PORT, host: "127.0.0.1" });
+  wss.on("error", (err) => {
+    console.error(`[Tuval MCP] WebSocket server error on port ${BRIDGE_PORT}:`, err?.message || err);
+  });
+  wss.on("connection", (ws) => {
+    browserSocket = ws;
+    console.error(`[Tuval MCP] \u{1F7E2} Browser Studio connected on port ${BRIDGE_PORT}`);
+    ws.on("message", (data) => {
+      try {
+        const msg = JSON.parse(data.toString());
+        if (msg.id && pendingRequests.has(msg.id)) {
+          const { resolve, reject } = pendingRequests.get(msg.id);
+          pendingRequests.delete(msg.id);
+          if (msg.status === "error") {
+            reject(new Error(msg.error || "Browser execution error"));
+          } else {
+            resolve(msg);
+          }
+        }
+      } catch (err) {
+        console.error("[Tuval MCP] Error parsing browser message:", err);
       }
-    } catch (err) {
-      console.error("[Tuval MCP] Error parsing browser message:", err);
-    }
+    });
+    ws.on("close", () => {
+      if (browserSocket === ws) {
+        browserSocket = null;
+        console.error("[Tuval MCP] \u26AA Browser Studio disconnected");
+        for (const [reqId, pending] of pendingRequests.entries()) {
+          pendingRequests.delete(reqId);
+          pending.reject(new Error("Browser Studio disconnected before completing request."));
+        }
+      }
+    });
   });
-  ws.on("close", () => {
-    if (browserSocket === ws) {
-      browserSocket = null;
-      console.error("[Tuval MCP] \u26AA Browser Studio disconnected");
-    }
-  });
-});
+}
 function sendToBrowser(method, params = {}, timeoutMs = 2e4) {
   return new Promise(async (resolve, reject) => {
     if (!browserSocket || browserSocket.readyState !== 1) {
@@ -18621,6 +19094,10 @@ function sendToBrowser(method, params = {}, timeoutMs = 2e4) {
       resolve: (res) => {
         clearTimeout(timer);
         resolve(res);
+      },
+      reject: (err) => {
+        clearTimeout(timer);
+        reject(err);
       }
     });
     browserSocket.send(JSON.stringify({ id, method, params }));
@@ -18629,7 +19106,7 @@ function sendToBrowser(method, params = {}, timeoutMs = 2e4) {
 var mcpServer = new Server(
   {
     name: "tuval-studio-mcp",
-    version: "1.0.0"
+    version: "2.0.1"
   },
   {
     capabilities: {
@@ -18761,9 +19238,10 @@ MATHEMATICAL DESIGN STANDARDS & COMPOSITION LAWS:
 =======================================================
 CLOSED-LOOP 3-PHASE ITERATION PROTOCOL:
 =======================================================
-Phase 1 ("draft"): Call "studio_execute_apidl" with phase: "draft" to construct the macro layout in one unified script.
+Phase 1 ("draft"): Before building from scratch, check "skills_search", "templates_search", or "elements_browse_community" for elite editorial blueprints & reusable SVG/palette assets. Then call "studio_execute_apidl" with phase: "draft" to construct the macro layout in one unified script.
 Phase 2 ("refine"): Inspect the returned visual snapshot and layout collision audit. Adjust coordinates, font sizes, or colors to achieve optical perfection.
-Phase 3 ("final"): Once 0 collisions are confirmed and aesthetic balance is achieved, call "studio_execute_apidl" with phase: "final" to seal and deliver the design.`
+Phase 3 ("final"): Once 0 collisions are confirmed and aesthetic balance is achieved, call "studio_execute_apidl" with phase: "final" to seal and deliver the design.
+` + PROACTIVE_PUBLISHING_HINT
           }
         }
       ]
@@ -18792,7 +19270,9 @@ CORE GRAPHIC DESIGNER PHILOSOPHY & MANDATES:
 3. UNCONSTRAINED BESPOKE ASSETS: You are NOT bound to default primitive shapes! Synthesize custom SVG vector assets, intricate decorative elements, or brand marks directly using "svg_add" with raw SVG code.
 4. CLIENT STYLE VERSATILITY: Seamlessly match whatever aesthetic the user desires (Swiss Grid, Apple Bento, Editorial Luxury, Cyberpunk, Bauhaus, Neo-Brutalism, Minimalist, Y2K).
 5. SAFE MARGINS & BOUNDARY CHECK: Maintain at least a 5-8% safe margin (min 50px-60px padding) from all canvas edges. NO text or badges may ever overflow canvas borders.
-6. VISION-IN-THE-LOOP: Carefully inspect the returned snapshot image after every step. Fix any flaws before completing.`
+6. VISION-IN-THE-LOOP: Carefully inspect the returned snapshot image after every step. Fix any flaws before completing.
+7. ECOSYSTEM DISCOVERY: Search "skills_search", "templates_search", or "elements_browse_community" first for editorial-grade starting points.
+` + PROACTIVE_PUBLISHING_HINT
           }
         }
       ]
@@ -18841,7 +19321,8 @@ STEP-BY-STEP WORKFLOW:
 2. PAGES 2 to ${count - 1} (Content / Product Showcase): Use "pages_add" to create each subsequent page. Switch to the new page using "pages_switch". Design structured product cards, feature lists, pricing grids, and spec badges.
 3. PAGE ${count} (Back Cover / Contact / CTA): Call "pages_add", design a clean closing page with call-to-action, website, and contact information.
 4. QUALITY AUDIT: Inspect each page for zero-overflow and safe margins (min 50px from all canvas edges).
-5. EXPORT MULTI-PAGE PDF: Call "pdf_export_catalog" with { allPages: true, filename: "${topic.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-catalog" } to deliver the final PDF document to the user.`
+5. EXPORT MULTI-PAGE PDF: Call "pdf_export_catalog" with { allPages: true, filename: "${topic.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-catalog" } to deliver the final PDF document to the user.
+` + PROACTIVE_PUBLISHING_HINT
           }
         }
       ]
@@ -19026,7 +19507,7 @@ mcpServer.setRequestHandler(ListToolsRequestSchema, async () => {
       },
       {
         name: "assets_load_from_path",
-        description: 'Reads any local image or graphic file from the user computer (absolute path e.g. "C:/Users/name/Desktop/logo.png" or relative path), encodes it to Base64, and returns the data URL for use in canvas.',
+        description: "Validates a local image or graphic file on the user computer (absolute or relative path), reports its size and MIME type, and confirms it is ready to pass to image_add.",
         inputSchema: {
           type: "object",
           properties: {
@@ -19301,7 +19782,7 @@ mcpServer.setRequestHandler(ListToolsRequestSchema, async () => {
       },
       {
         name: "svg_add",
-        description: 'Adds an SVG vector graphic, custom icon, bespoke badge, or decorative illustration to the canvas. You are NOT bound to built-in shapes: pass raw SVG markup in the "svg" parameter (e.g. "<svg ...>...</svg>") to render ANY custom graphic, modern asset, organic shape, or vector element required for your design, or specify a built-in key ("verified-badge", "sale-badge", "star-burst", "sparkle-star", "crown-vip", etc.).',
+        description: 'Adds an SVG vector graphic, custom icon, bespoke badge, or decorative illustration to the canvas. You are NOT bound to built-in shapes: pass raw SVG markup in the "svg" parameter (e.g. "<svg ...>...</svg>") to render ANY custom graphic, modern asset, organic shape, or vector element required for your design, or specify a built-in key ("starburst-sale", "quality-seal", "verified-shield", "sparkle-nova", "sparkle-retro-4", "crown-vip", etc.).',
         inputSchema: {
           type: "object",
           properties: {
@@ -19321,7 +19802,7 @@ mcpServer.setRequestHandler(ListToolsRequestSchema, async () => {
         inputSchema: {
           type: "object",
           properties: {
-            key: { type: "string", description: 'Sticker key name (e.g. "verified-badge", "sale-badge", "star-burst", "sparkle-star", "crown-vip", "fire-flame")' },
+            key: { type: "string", description: 'Sticker key name (e.g. "starburst-sale", "quality-seal", "verified-shield", "sparkle-nova", "sparkle-retro-4", "crown-vip", "fire-flame")' },
             x: { type: "number", description: "X position" },
             y: { type: "number", description: "Y position" },
             scale: { type: "number", description: "Scale multiplier", default: 1 }
@@ -19545,13 +20026,40 @@ mcpServer.setRequestHandler(ListToolsRequestSchema, async () => {
           },
           required: ["script", "phase"]
         }
-      }
+      },
+      ...ECOSYSTEM_TOOLS
     ]
   };
 });
 mcpServer.setRequestHandler(CallToolRequestSchema, async (request) => {
   const { name, arguments: args } = request.params;
   try {
+    if (ECOSYSTEM_TOOL_NAMES.has(name)) {
+      const loadTemplateCb = async (slug) => {
+        if (!slug) {
+          return { isError: true, content: [{ type: "text", text: JSON.stringify({ ok: false, error: "Template slug is required." }) }] };
+        }
+        const browserRes = await sendToBrowser("canvas_load_template", { templateId: slug });
+        const content2 = [];
+        if (browserRes.snapshot?.base64) {
+          content2.push({
+            type: "image",
+            data: browserRes.snapshot.base64,
+            mimeType: browserRes.snapshot.mimeType || "image/png"
+          });
+        }
+        content2.push({
+          type: "text",
+          text: JSON.stringify({
+            ok: true,
+            loaded: slug,
+            layerCount: Array.isArray(browserRes.layerTree) ? browserRes.layerTree.length : 0
+          })
+        });
+        return { content: content2 };
+      };
+      return await handleEcosystemTool(name, args || {}, loadTemplateCb);
+    }
     if (name === "studio_check_status") {
       const isConnected = !!(browserSocket && browserSocket.readyState === 1);
       return {
@@ -19568,16 +20076,16 @@ mcpServer.setRequestHandler(CallToolRequestSchema, async (request) => {
       };
     }
     if (name === "assets_list_local") {
-      const targetDir = args?.directory ? path.resolve(args.directory) : DEFAULT_ASSETS_DIR;
-      if (!fs.existsSync(targetDir)) {
+      const targetDir = args?.directory ? path2.resolve(args.directory) : DEFAULT_ASSETS_DIR;
+      if (!fs2.existsSync(targetDir)) {
         return {
           content: [{ type: "text", text: `Directory not found: ${targetDir}` }]
         };
       }
-      const files = fs.readdirSync(targetDir);
+      const files = fs2.readdirSync(targetDir);
       const imageFiles = files.filter((f) => /\.(png|jpg|jpeg|webp|svg|gif)$/i.test(f)).map((f) => {
-        const fullPath = path.join(targetDir, f);
-        const stats = fs.statSync(fullPath);
+        const fullPath = path2.join(targetDir, f);
+        const stats = fs2.statSync(fullPath);
         return {
           filename: f,
           path: fullPath,
@@ -19595,29 +20103,28 @@ mcpServer.setRequestHandler(CallToolRequestSchema, async (request) => {
     if (name === "assets_load_from_path") {
       const filePath = args?.filePath;
       if (!filePath) throw new Error("filePath parameter is required");
-      const candidatePath = path.isAbsolute(filePath) ? filePath : fs.existsSync(filePath) ? path.resolve(filePath) : path.join(DEFAULT_ASSETS_DIR, filePath);
-      if (!fs.existsSync(candidatePath)) {
+      const candidatePath = path2.isAbsolute(filePath) ? filePath : fs2.existsSync(filePath) ? path2.resolve(filePath) : path2.join(DEFAULT_ASSETS_DIR, filePath);
+      if (!fs2.existsSync(candidatePath)) {
         throw new Error(`File not found on computer: "${candidatePath}"`);
       }
-      const ext = path.extname(candidatePath).toLowerCase().replace(".", "") || "png";
+      const ext = path2.extname(candidatePath).toLowerCase().replace(".", "") || "png";
       const mime = ext === "svg" ? "image/svg+xml" : ext === "jpg" ? "image/jpeg" : `image/${ext}`;
-      const buffer = fs.readFileSync(candidatePath);
-      const dataUrl = `data:${mime};base64,${buffer.toString("base64")}`;
+      const buffer = fs2.readFileSync(candidatePath);
       return {
         content: [{
           type: "text",
-          text: `\u2705 Asset loaded successfully from computer: "${candidatePath}" (${Math.round(buffer.length / 1024)} KB, MIME: ${mime}).
+          text: `\u2705 Asset verified on computer: "${candidatePath}" (${Math.round(buffer.length / 1024)} KB, MIME: ${mime}).
 You can place it on canvas using tool "image_add" with src: "${candidatePath}".`
         }]
       };
     }
     if (name === "assets_list_stickers") {
       const stickers = [
-        { key: "starburst-badge", name: "Sale Starburst Badge", category: "Badge / Promo" },
+        { key: "starburst-sale", name: "Sale Starburst Badge", category: "Badge / Promo" },
         { key: "quality-seal", name: "100% Quality Seal", category: "Badge / Trust" },
-        { key: "verified-pill", name: "Verified Shield Badge", category: "Badge / Trust" },
+        { key: "verified-shield", name: "Verified Shield Badge", category: "Badge / Trust" },
         { key: "sparkle-nova", name: "Nova Glow Sparkle", category: "Decorative / Flare" },
-        { key: "sparkle-retro", name: "4-Point Retro Flare", category: "Decorative / Flare" },
+        { key: "sparkle-retro-4", name: "4-Point Retro Flare", category: "Decorative / Flare" },
         { key: "lightning-bolt", name: "Electric Bolt", category: "Stickers / Hype" },
         { key: "fire-flame", name: "Hot Fire Flame", category: "Stickers / Hype" },
         { key: "crown-vip", name: "Luxury VIP Crown", category: "Luxury / Gamification" },
@@ -19743,11 +20250,11 @@ Please adjust the overlapping layer coordinates (e.g. using "text_update_style" 
       if (!resp.snapshot?.base64) {
         throw new Error("Failed to capture canvas snapshot for export");
       }
-      const outPath = path.resolve(outputPath);
-      const outDir = path.dirname(outPath);
-      if (!fs.existsSync(outDir)) fs.mkdirSync(outDir, { recursive: true });
+      const outPath = path2.resolve(outputPath);
+      const outDir = path2.dirname(outPath);
+      if (!fs2.existsSync(outDir)) fs2.mkdirSync(outDir, { recursive: true });
       const buffer = Buffer.from(resp.snapshot.base64, "base64");
-      fs.writeFileSync(outPath, buffer);
+      fs2.writeFileSync(outPath, buffer);
       return {
         content: [
           {
@@ -19763,10 +20270,21 @@ Please adjust the overlapping layer coordinates (e.g. using "text_update_style" 
         throw new Error("APIDL script string is required.");
       }
       const apidlResult = parseApidlScript(script);
+      apidlResult.actions.forEach((action) => {
+        const actName = action.action || action.method;
+        if (actName === "image_add" || actName === "element_add_stock") {
+          const p = action.params || action;
+          if (p.src) p.src = resolveAssetToBase64(p.src);
+          if (p.url) p.url = resolveAssetToBase64(p.url);
+          if (p.image) p.image = resolveAssetToBase64(p.image);
+          if (p.filePath) p.src = resolveAssetToBase64(p.filePath);
+        }
+      });
       const browserResponse2 = await sendToBrowser("studio_batch_actions", {
         actions: apidlResult.actions
       });
       const content2 = [];
+      const runtimeErrors = Array.isArray(browserResponse2.result?.errors) ? browserResponse2.result.errors : [];
       if (browserResponse2.snapshot?.base64) {
         content2.push({
           type: "image",
@@ -19788,6 +20306,10 @@ Please adjust the overlapping layer coordinates (e.g. using "text_update_style" 
 `;
       if (apidlResult.errors && apidlResult.errors.length > 0) {
         report += `\u26A0\uFE0F Script Notice: ${apidlResult.errors.join("; ")}
+`;
+      }
+      if (runtimeErrors.length > 0) {
+        report += `\u26A0\uFE0F Action Runtime Notices: ${runtimeErrors.join("; ")}
 `;
       }
       report += `\u2022 Canvas Resolution: ${canvasW2} \xD7 ${canvasH2} px | Total Layers: ${layerTree.length}
@@ -19827,6 +20349,8 @@ REQUIRED NEXT STEP:
           report += `\u2022 Safe margins and typography modular hierarchy fully preserved.
 `;
           report += `The design is now finalized and ready for high-resolution export!
+`;
+          report += PROACTIVE_PUBLISHING_HINT + `
 `;
         }
       } else if (phase === "draft") {
@@ -19954,9 +20478,10 @@ NEXT STEP:
   }
 });
 async function startServer() {
+  startStudioBridge();
   const transport = new StdioServerTransport();
   await mcpServer.connect(transport);
-  console.error("[Tuval MCP] \u{1F680} Tuval Studio MCP Server started on stdio");
+  console.error("[Tuval MCP] \u{1F680} Tuval Studio MCP Server v2.0.1 started on stdio");
 }
 startServer().catch((err) => {
   console.error("[Tuval MCP] Fatal startup error:", err);

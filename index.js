@@ -12,6 +12,12 @@ import { WebSocketServer } from 'ws';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import {
+  ECOSYSTEM_TOOLS,
+  ECOSYSTEM_TOOL_NAMES,
+  PROACTIVE_PUBLISHING_HINT,
+  handleEcosystemTool
+} from './ecosystem-tools.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -118,36 +124,52 @@ function parseApidlScript(script) {
    1. LOCAL WEBSOCKET BRIDGE (Browser <-> MCP)
    ---------------------------------------------------- */
 const BRIDGE_PORT = 8765;
+let wss = null;
 let browserSocket = null;
 const pendingRequests = new Map();
 let requestIdCounter = 1;
 
-const wss = new WebSocketServer({ port: BRIDGE_PORT, host: '127.0.0.1' });
+function startStudioBridge() {
+  if (wss) return;
+  wss = new WebSocketServer({ port: BRIDGE_PORT, host: '127.0.0.1' });
 
-wss.on('connection', (ws) => {
-  browserSocket = ws;
-  console.error(`[Tuval MCP] 🟢 Browser Studio connected on port ${BRIDGE_PORT}`);
+  wss.on('error', (err) => {
+    console.error(`[Tuval MCP] WebSocket server error on port ${BRIDGE_PORT}:`, err?.message || err);
+  });
 
-  ws.on('message', (data) => {
-    try {
-      const msg = JSON.parse(data.toString());
-      if (msg.id && pendingRequests.has(msg.id)) {
-        const { resolve } = pendingRequests.get(msg.id);
-        pendingRequests.delete(msg.id);
-        resolve(msg);
+  wss.on('connection', (ws) => {
+    browserSocket = ws;
+    console.error(`[Tuval MCP] 🟢 Browser Studio connected on port ${BRIDGE_PORT}`);
+
+    ws.on('message', (data) => {
+      try {
+        const msg = JSON.parse(data.toString());
+        if (msg.id && pendingRequests.has(msg.id)) {
+          const { resolve, reject } = pendingRequests.get(msg.id);
+          pendingRequests.delete(msg.id);
+          if (msg.status === 'error') {
+            reject(new Error(msg.error || 'Browser execution error'));
+          } else {
+            resolve(msg);
+          }
+        }
+      } catch (err) {
+        console.error('[Tuval MCP] Error parsing browser message:', err);
       }
-    } catch (err) {
-      console.error('[Tuval MCP] Error parsing browser message:', err);
-    }
-  });
+    });
 
-  ws.on('close', () => {
-    if (browserSocket === ws) {
-      browserSocket = null;
-      console.error('[Tuval MCP] ⚪ Browser Studio disconnected');
-    }
+    ws.on('close', () => {
+      if (browserSocket === ws) {
+        browserSocket = null;
+        console.error('[Tuval MCP] ⚪ Browser Studio disconnected');
+        for (const [reqId, pending] of pendingRequests.entries()) {
+          pendingRequests.delete(reqId);
+          pending.reject(new Error('Browser Studio disconnected before completing request.'));
+        }
+      }
+    });
   });
-});
+}
 
 /**
  * Sends a command to the active browser editor tab and waits for the execution result & screenshot
@@ -181,6 +203,10 @@ function sendToBrowser(method, params = {}, timeoutMs = 20000) {
       resolve: (res) => {
         clearTimeout(timer);
         resolve(res);
+      },
+      reject: (err) => {
+        clearTimeout(timer);
+        reject(err);
       }
     });
 
@@ -194,7 +220,7 @@ function sendToBrowser(method, params = {}, timeoutMs = 20000) {
 const mcpServer = new Server(
   {
     name: 'tuval-studio-mcp',
-    version: '1.0.0'
+    version: '2.0.1'
   },
   {
     capabilities: {
@@ -324,9 +350,10 @@ mcpServer.setRequestHandler(GetPromptRequestSchema, async (request) => {
                   `=======================================================\n` +
                   `CLOSED-LOOP 3-PHASE ITERATION PROTOCOL:\n` +
                   `=======================================================\n` +
-                  `Phase 1 ("draft"): Call "studio_execute_apidl" with phase: "draft" to construct the macro layout in one unified script.\n` +
+                  `Phase 1 ("draft"): Before building from scratch, check "skills_search", "templates_search", or "elements_browse_community" for elite editorial blueprints & reusable SVG/palette assets. Then call "studio_execute_apidl" with phase: "draft" to construct the macro layout in one unified script.\n` +
                   `Phase 2 ("refine"): Inspect the returned visual snapshot and layout collision audit. Adjust coordinates, font sizes, or colors to achieve optical perfection.\n` +
-                  `Phase 3 ("final"): Once 0 collisions are confirmed and aesthetic balance is achieved, call "studio_execute_apidl" with phase: "final" to seal and deliver the design.`
+                  `Phase 3 ("final"): Once 0 collisions are confirmed and aesthetic balance is achieved, call "studio_execute_apidl" with phase: "final" to seal and deliver the design.\n` +
+                  PROACTIVE_PUBLISHING_HINT
           }
         }
       ]
@@ -353,7 +380,9 @@ mcpServer.setRequestHandler(GetPromptRequestSchema, async (request) => {
                   `3. UNCONSTRAINED BESPOKE ASSETS: You are NOT bound to default primitive shapes! Synthesize custom SVG vector assets, intricate decorative elements, or brand marks directly using "svg_add" with raw SVG code.\n` +
                   `4. CLIENT STYLE VERSATILITY: Seamlessly match whatever aesthetic the user desires (Swiss Grid, Apple Bento, Editorial Luxury, Cyberpunk, Bauhaus, Neo-Brutalism, Minimalist, Y2K).\n` +
                   `5. SAFE MARGINS & BOUNDARY CHECK: Maintain at least a 5-8% safe margin (min 50px-60px padding) from all canvas edges. NO text or badges may ever overflow canvas borders.\n` +
-                  `6. VISION-IN-THE-LOOP: Carefully inspect the returned snapshot image after every step. Fix any flaws before completing.`
+                  `6. VISION-IN-THE-LOOP: Carefully inspect the returned snapshot image after every step. Fix any flaws before completing.\n` +
+                  `7. ECOSYSTEM DISCOVERY: Search "skills_search", "templates_search", or "elements_browse_community" first for editorial-grade starting points.\n` +
+                  PROACTIVE_PUBLISHING_HINT
           }
         }
       ]
@@ -401,7 +430,8 @@ mcpServer.setRequestHandler(GetPromptRequestSchema, async (request) => {
                   `2. PAGES 2 to ${count - 1} (Content / Product Showcase): Use "pages_add" to create each subsequent page. Switch to the new page using "pages_switch". Design structured product cards, feature lists, pricing grids, and spec badges.\n` +
                   `3. PAGE ${count} (Back Cover / Contact / CTA): Call "pages_add", design a clean closing page with call-to-action, website, and contact information.\n` +
                   `4. QUALITY AUDIT: Inspect each page for zero-overflow and safe margins (min 50px from all canvas edges).\n` +
-                  `5. EXPORT MULTI-PAGE PDF: Call "pdf_export_catalog" with { allPages: true, filename: "${topic.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-catalog" } to deliver the final PDF document to the user.`
+                  `5. EXPORT MULTI-PAGE PDF: Call "pdf_export_catalog" with { allPages: true, filename: "${topic.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-catalog" } to deliver the final PDF document to the user.\n` +
+                  PROACTIVE_PUBLISHING_HINT
           }
         }
       ]
@@ -591,7 +621,7 @@ mcpServer.setRequestHandler(ListToolsRequestSchema, async () => {
       },
       {
         name: 'assets_load_from_path',
-        description: 'Reads any local image or graphic file from the user computer (absolute path e.g. "C:/Users/name/Desktop/logo.png" or relative path), encodes it to Base64, and returns the data URL for use in canvas.',
+        description: 'Validates a local image or graphic file on the user computer (absolute or relative path), reports its size and MIME type, and confirms it is ready to pass to image_add.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -866,7 +896,7 @@ mcpServer.setRequestHandler(ListToolsRequestSchema, async () => {
       },
       {
         name: 'svg_add',
-        description: 'Adds an SVG vector graphic, custom icon, bespoke badge, or decorative illustration to the canvas. You are NOT bound to built-in shapes: pass raw SVG markup in the "svg" parameter (e.g. "<svg ...>...</svg>") to render ANY custom graphic, modern asset, organic shape, or vector element required for your design, or specify a built-in key ("verified-badge", "sale-badge", "star-burst", "sparkle-star", "crown-vip", etc.).',
+        description: 'Adds an SVG vector graphic, custom icon, bespoke badge, or decorative illustration to the canvas. You are NOT bound to built-in shapes: pass raw SVG markup in the "svg" parameter (e.g. "<svg ...>...</svg>") to render ANY custom graphic, modern asset, organic shape, or vector element required for your design, or specify a built-in key ("starburst-sale", "quality-seal", "verified-shield", "sparkle-nova", "sparkle-retro-4", "crown-vip", etc.).',
         inputSchema: {
           type: 'object',
           properties: {
@@ -886,7 +916,7 @@ mcpServer.setRequestHandler(ListToolsRequestSchema, async () => {
         inputSchema: {
           type: 'object',
           properties: {
-            key: { type: 'string', description: 'Sticker key name (e.g. "verified-badge", "sale-badge", "star-burst", "sparkle-star", "crown-vip", "fire-flame")' },
+            key: { type: 'string', description: 'Sticker key name (e.g. "starburst-sale", "quality-seal", "verified-shield", "sparkle-nova", "sparkle-retro-4", "crown-vip", "fire-flame")' },
             x: { type: 'number', description: 'X position' },
             y: { type: 'number', description: 'Y position' },
             scale: { type: 'number', description: 'Scale multiplier', default: 1 }
@@ -1110,7 +1140,8 @@ mcpServer.setRequestHandler(ListToolsRequestSchema, async () => {
           },
           required: ['script', 'phase']
         }
-      }
+      },
+      ...ECOSYSTEM_TOOLS
     ]
   };
 });
@@ -1122,6 +1153,34 @@ mcpServer.setRequestHandler(CallToolRequestSchema, async (request) => {
   const { name, arguments: args } = request.params;
 
   try {
+    // 00. Ecosystem Hub Tools v2.0 (REST API — no browser WS required except templates_load_community)
+    if (ECOSYSTEM_TOOL_NAMES.has(name)) {
+      const loadTemplateCb = async (slug) => {
+        if (!slug) {
+          return { isError: true, content: [{ type: 'text', text: JSON.stringify({ ok: false, error: 'Template slug is required.' }) }] };
+        }
+        const browserRes = await sendToBrowser('canvas_load_template', { templateId: slug });
+        const content = [];
+        if (browserRes.snapshot?.base64) {
+          content.push({
+            type: 'image',
+            data: browserRes.snapshot.base64,
+            mimeType: browserRes.snapshot.mimeType || 'image/png'
+          });
+        }
+        content.push({
+          type: 'text',
+          text: JSON.stringify({
+            ok: true,
+            loaded: slug,
+            layerCount: Array.isArray(browserRes.layerTree) ? browserRes.layerTree.length : 0
+          })
+        });
+        return { content };
+      };
+      return await handleEcosystemTool(name, args || {}, loadTemplateCb);
+    }
+
     // 0. Connection & Bridge Status Tool
     if (name === 'studio_check_status') {
       const isConnected = !!(browserSocket && browserSocket.readyState === 1);
@@ -1180,11 +1239,10 @@ mcpServer.setRequestHandler(CallToolRequestSchema, async (request) => {
       const ext = path.extname(candidatePath).toLowerCase().replace('.', '') || 'png';
       const mime = ext === 'svg' ? 'image/svg+xml' : ext === 'jpg' ? 'image/jpeg' : `image/${ext}`;
       const buffer = fs.readFileSync(candidatePath);
-      const dataUrl = `data:${mime};base64,${buffer.toString('base64')}`;
       return {
         content: [{
           type: 'text',
-          text: `✅ Asset loaded successfully from computer: "${candidatePath}" (${Math.round(buffer.length / 1024)} KB, MIME: ${mime}).\nYou can place it on canvas using tool "image_add" with src: "${candidatePath}".`
+          text: `✅ Asset verified on computer: "${candidatePath}" (${Math.round(buffer.length / 1024)} KB, MIME: ${mime}).\nYou can place it on canvas using tool "image_add" with src: "${candidatePath}".`
         }]
       };
     }
@@ -1192,11 +1250,11 @@ mcpServer.setRequestHandler(CallToolRequestSchema, async (request) => {
     // 2. Built-in SVG Stickers & Vector Elements Catalog
     if (name === 'assets_list_stickers') {
       const stickers = [
-        { key: 'starburst-badge', name: 'Sale Starburst Badge', category: 'Badge / Promo' },
+        { key: 'starburst-sale', name: 'Sale Starburst Badge', category: 'Badge / Promo' },
         { key: 'quality-seal', name: '100% Quality Seal', category: 'Badge / Trust' },
-        { key: 'verified-pill', name: 'Verified Shield Badge', category: 'Badge / Trust' },
+        { key: 'verified-shield', name: 'Verified Shield Badge', category: 'Badge / Trust' },
         { key: 'sparkle-nova', name: 'Nova Glow Sparkle', category: 'Decorative / Flare' },
-        { key: 'sparkle-retro', name: '4-Point Retro Flare', category: 'Decorative / Flare' },
+        { key: 'sparkle-retro-4', name: '4-Point Retro Flare', category: 'Decorative / Flare' },
         { key: 'lightning-bolt', name: 'Electric Bolt', category: 'Stickers / Hype' },
         { key: 'fire-flame', name: 'Hot Fire Flame', category: 'Stickers / Hype' },
         { key: 'crown-vip', name: 'Luxury VIP Crown', category: 'Luxury / Gamification' },
@@ -1365,11 +1423,24 @@ mcpServer.setRequestHandler(CallToolRequestSchema, async (request) => {
       // Parse APIDL script into atomic actions
       const apidlResult = parseApidlScript(script);
 
-      // Execute via studio_batch_actions (universally supported by browser bridge)
+      // Resolve any local asset paths inside APIDL actions to Base64 data URLs
+      apidlResult.actions.forEach(action => {
+        const actName = action.action || action.method;
+        if (actName === 'image_add' || actName === 'element_add_stock') {
+          const p = action.params || action;
+          if (p.src) p.src = resolveAssetToBase64(p.src);
+          if (p.url) p.url = resolveAssetToBase64(p.url);
+          if (p.image) p.image = resolveAssetToBase64(p.image);
+          if (p.filePath) p.src = resolveAssetToBase64(p.filePath);
+        }
+      });
+
+      // Execute via studio_batch_actions (universally supported, now isolated per-action try/catch)
       const browserResponse = await sendToBrowser('studio_batch_actions', {
         actions: apidlResult.actions
       });
       const content = [];
+      const runtimeErrors = Array.isArray(browserResponse.result?.errors) ? browserResponse.result.errors : [];
 
       // Attach high-res visual snapshot
       if (browserResponse.snapshot?.base64) {
@@ -1391,6 +1462,9 @@ mcpServer.setRequestHandler(CallToolRequestSchema, async (request) => {
       report += `• Execution Summary: ${apidlResult.actions.length} APIDL action(s) executed successfully (${apidlResult.totalLines} lines parsed).\n`;
       if (apidlResult.errors && apidlResult.errors.length > 0) {
         report += `⚠️ Script Notice: ${apidlResult.errors.join('; ')}\n`;
+      }
+      if (runtimeErrors.length > 0) {
+        report += `⚠️ Action Runtime Notices: ${runtimeErrors.join('; ')}\n`;
       }
       report += `• Canvas Resolution: ${canvasW} × ${canvasH} px | Total Layers: ${layerTree.length}\n\n`;
 
@@ -1419,6 +1493,7 @@ mcpServer.setRequestHandler(CallToolRequestSchema, async (request) => {
           report += `• Zero critical collisions or text overlaps detected.\n`;
           report += `• Safe margins and typography modular hierarchy fully preserved.\n`;
           report += `The design is now finalized and ready for high-resolution export!\n`;
+          report += PROACTIVE_PUBLISHING_HINT + `\n`;
         }
       } else if (phase === 'draft') {
         report += `\n🔍 [PHASE 1 (DRAFT) VISUAL & ANALYTIC EVALUATION]:\n`;
@@ -1536,9 +1611,10 @@ mcpServer.setRequestHandler(CallToolRequestSchema, async (request) => {
    3. START MCP STDIO SERVER
    ---------------------------------------------------- */
 async function startServer() {
+  startStudioBridge();
   const transport = new StdioServerTransport();
   await mcpServer.connect(transport);
-  console.error('[Tuval MCP] 🚀 Tuval Studio MCP Server started on stdio');
+  console.error('[Tuval MCP] 🚀 Tuval Studio MCP Server v2.0.1 started on stdio');
 }
 
 startServer().catch((err) => {

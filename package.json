@@ -1,6 +1,6 @@
 {
   "name": "@ariferol01/tuval-studio-mcp",
-  "version": "1.0.11",
+  "version": "2.0.1",
   "mcpName": "io.github.ariferol01/tuval-studio",
   "description": "Tuval Studio MCP — The Graphic Design MCP, AI Design MCP & PDF Generator MCP server for AI agents (CodeDL, Claude, Cursor, Codex, Antigravity). Autonomous catalog generator, presentation generator & social media design on tuval.site.",
   "main": "bundle.mjs",
@@ -14,7 +14,7 @@
     "url": "https://github.com/ariferol01/tuval-studio-mcp/issues"
   },
   "bin": {
-    "tuval-studio-mcp": "./bundle.mjs"
+    "tuval-studio-mcp": "bundle.mjs"
   },
   "files": [
     "bundle.mjs",
@@ -22,7 +22,8 @@
     "LICENSE"
   ],
   "scripts": {
-    "start": "node bundle.mjs"
+    "start": "node bundle.mjs",
+    "build": "node build.js"
   },
   "keywords": [
     "tuval-studio-mcp",
